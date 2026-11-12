@@ -1,0 +1,7 @@
+.build/
+release/
+__pycache__/
+*.py[cod]
+test1112/
+temp/
+*.log
