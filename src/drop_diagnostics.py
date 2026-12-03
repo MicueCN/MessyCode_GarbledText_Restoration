@@ -1,7 +1,8 @@
 """Read-only native-drop smoke check for source and PyInstaller executables.
 
 Only this process's own withdrawn Tk window receives messages.  There is no
-desktop automation, no scan, and no repair operation.  The real Tk mainloop
+desktop automation or repair operation. Compact checks also run a read-only
+scan. The real Tk mainloop
 is essential: root.update()/synchronous SendMessage tests missed the former
 Python 3.13 GIL corruption in the native callback.
 """
@@ -25,11 +26,14 @@ def _report(value: dict) -> None:
     print(json.dumps(value, ensure_ascii=False), flush=True)
 
 
-def run_self_check(path: Path) -> int:
-    """Run a real-mainloop HDROP check without scanning or changing *path*."""
+def run_self_check(path: Path, compact: bool = False) -> int:
+    """Check real-mainloop drops, optionally scanning in compact mode.
+
+    Neither mode repairs or renames inputs; main mode only selects the path.
+    """
     path = Path(path).expanduser().resolve()
     if os.name != "nt" or not path.exists() or not (path.is_file() or path.is_dir()):
-        _report({"passed": False, "error": "需要 Windows 和一个已存在的文件或文件夹", "path": str(path)})
+        _report({"passed": False, "error": "需要 Windows 和一个已存在的文件或文件夹", "path": str(path), "compact": compact})
         return 2
 
     # A damaged native/Tcl callback can prevent Tk timers from running.  Bound
@@ -37,14 +41,14 @@ def run_self_check(path: Path) -> int:
     completed = threading.Event()
     def watchdog():
         if not completed.wait(6):
-            _report({"passed": False, "error": "Tk 主事件循环超过 6 秒未返回", "path": str(path)})
+            _report({"passed": False, "error": "Tk 主事件循环超过 6 秒未返回", "path": str(path), "compact": compact})
             os._exit(3)
     threading.Thread(target=watchdog, daemon=True, name="drop-self-check-watchdog").start()
 
     import tkinter as tk
     from repair_app import RepairApp
 
-    state = {"passed": False, "path": str(path), "input_kind": "file" if path.is_file() else "directory", "heartbeats": 0, "drops_received": 0}
+    state = {"passed": False, "path": str(path), "compact": compact, "input_kind": "file" if path.is_file() else "directory", "heartbeats": 0, "drops_received": 0}
     sender_errors = []
     sender_finished = threading.Event()
     root = None
@@ -62,8 +66,21 @@ def run_self_check(path: Path) -> int:
                 raise AssertionError("原生拖放接收器未启用")
 
             target = app.drop_target
-            hwnds = [app.drop_label.winfo_id()]
-            hwnds.extend(hwnd for hwnd in target.original if hwnd not in hwnds)
+            if compact:
+                app.enter_compact()
+                if app.drop_target is not target or not app.compact_mode:
+                    raise AssertionError("小窗口必须复用原生拖放接收器")
+                # Exercise the compact canvas and both current native root
+                # handles, never the hidden main-view canvas. The controller
+                # refreshes hooks after changing the window's style.
+                hwnds = list(dict.fromkeys((app.compact_view.drop_zone.winfo_id(),
+                                           root.winfo_id(),
+                                           target.user32.GetAncestor(root.winfo_id(), 2))))
+                if any(hwnd not in target.original for hwnd in hwnds):
+                    raise AssertionError("小窗口拖放接收窗口未注册")
+            else:
+                hwnds = [app.drop_label.winfo_id()]
+                hwnds.extend(hwnd for hwnd in target.original if hwnd not in hwnds)
             received = []
             normal_drop_handler = target.on_drop
             def received_drop(paths):
@@ -125,6 +142,8 @@ def run_self_check(path: Path) -> int:
                 state["loaded_path"] = app.path_var.get()
                 state["busy"] = app.busy
                 state["scanner_created"] = app.scanner is not None
+                state["scanner_target"] = str(app.scanner.target) if app.scanner is not None else None
+                state["target_reused"] = app.drop_target is target
                 state["passed"] = error is None
                 if error:
                     state["error"] = str(error)
@@ -142,12 +161,24 @@ def run_self_check(path: Path) -> int:
                 if target.callback_error:
                     finish(target.callback_error)
                     return
-                if app.busy or app.scanner is not None or app.items:
+                if app.drop_target is not target:
+                    finish("拖放接收器实例发生变化")
+                    return
+                if not compact and (app.busy or app.scanner is not None or app.items):
                     finish("拖入后不应自动检测、创建扫描器或生成修复项")
+                    return
+                if compact and app.busy:
+                    # Every native delivery is recorded even when the UI
+                    # preserves an in-flight scan instead of starting again.
+                    settled_heartbeats = 0
+                    root.after(20, heartbeat)
                     return
                 if len(received) == len(hwnds) and sender_finished.is_set():
                     if received != [(str(path),)] * len(hwnds) or app.path_var.get() != str(path):
                         finish("拖入路径未完整保留")
+                        return
+                    if compact and (app.scanner is None or app.scanner.target != path):
+                        finish("小窗口未自动完成所拖入路径的检测")
                         return
                     settled_heartbeats += 1
                     if settled_heartbeats >= 5:
@@ -159,7 +190,7 @@ def run_self_check(path: Path) -> int:
                 finish("".join(traceback.format_exception(kind, value, tb)))
             root.report_callback_exception = callback_exception
             root.after(20, heartbeat)
-            root.after(5000, lambda: finish("5 秒内未接收到全部拖放事件"))
+            root.after(5000, lambda: finish("5 秒内未完成拖放及检测自检" if compact else "5 秒内未接收到全部拖放事件"))
             threading.Thread(target=sender, daemon=True, name="native-drop-self-check-sender").start()
             root.mainloop()
     except Exception as error:

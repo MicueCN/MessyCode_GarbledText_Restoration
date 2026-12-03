@@ -19,8 +19,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "乱码修复工具"
-VERSION = "1.6.1"
-FIXED_VERSION = (1, 6, 1, 0)
+VERSION = "1.7.0"
+FIXED_VERSION = (1, 7, 0, 0)
 
 
 def require(condition, message):
@@ -230,7 +230,7 @@ def verify_workflow(cli, run_directory, report):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify 1.6.1 Windows distribution or installed application")
+    parser = argparse.ArgumentParser(description="Verify Windows distribution or installed application")
     parser.add_argument("application_directory", nargs="?", type=Path,
                         default=ROOT / ".build" / "dist" / APP_NAME,
                         help="Directory containing GUI and CLI executables")

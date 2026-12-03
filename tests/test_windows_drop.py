@@ -122,6 +122,30 @@ class NativeDropTests(unittest.TestCase):
             self.assertEqual(self.get_long(hwnd, -4), old)
         self.root.update()  # ordinary Tk window processing still works
 
+    def test_refresh_registers_recreated_wrapper_without_hooking_twice(self):
+        callback = self.target.callback
+        stable = {hwnd: old for hwnd, old in self.target.original.items()
+                  if hwnd != self.user32.GetAncestor(self.root.winfo_id(), 2)}
+        for resizable in (False, True, False):
+            self.root.resizable(resizable, resizable)
+            self.target.refresh((self.frame, self.label))
+            self.assertIs(self.target.callback, callback)
+            wrapper = self.user32.GetAncestor(self.root.winfo_id(), 2)
+            self.assertIn(wrapper, self.target.original)
+            self.assertTrue(all(self.user32.IsWindow(hwnd) for hwnd in self.target.original))
+            for hwnd, old in stable.items():
+                self.assertEqual(self.target.original[hwnd], old)
+            originals = self.target.original.copy()
+            self.target.refresh((self.frame, self.label))
+            self.assertEqual(self.target.original, originals)
+            self.send_drop(wrapper, (r"E:\中文 空格\{文件}.txt",))
+        self.assertEqual(len(self.received), 3)
+        originals = self.target.original.copy()
+        self.target.close()
+        for hwnd, old in originals.items():
+            self.assertEqual(self.get_long(hwnd, -4), old)
+            self.assertFalse((self.get_long(hwnd, -20) or 0) & 0x10)
+
 
 class FolderValidationTests(unittest.TestCase):
     @classmethod

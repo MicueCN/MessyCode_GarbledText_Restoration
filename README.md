@@ -1,14 +1,16 @@
 # 乱码修复工具
 
-版本 **1.6.1**。用于检测和修复文件名及文本内容中的常见乱码，支持修复预览、部分名称手动补全、批量选择、日志和撤销。
+版本 **1.7.0**。用于检测和修复文件名及文本内容中的常见乱码，支持修复预览、小窗口连续处理、部分名称手动补全、批量选择、日志和撤销。
 
 界面采用浅色 Fluent 风格，默认窗口 1080×760 逻辑像素，支持原生 DPI 高清渲染。应用名称不附带版本号。
 
+主界面右上角的“以小窗口显示”可切换到普通、不置顶的小窗口；200% 显示缩放下约 500×400 实际像素。每次拖入一个文件或文件夹后自动检测，点击一次“确认”执行，再拖入下一项即可连续处理。两个图标按钮分别控制文件内容和文件名，至少开启一项；悬浮查看按钮含义。详细说明与撤销仍在主界面。
+
 ## 下载包与运行环境
 
-从 [GitHub Releases 下载 v1.6.1](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/tag/v1.6.1)。本地构建产物位于 `release/1.6.1/`：
+从 [GitHub Releases 下载 v1.7.0](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/tag/v1.7.0)。本地构建产物位于 `release/1.7.0/`：
 
-- **[安装包](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/download/v1.6.1/MojibakeRepair-Setup-1.6.1-x64.exe)**：适合普通用户，按向导安装，可创建桌面快捷方式并支持卸载。
+- **[安装包](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/download/v1.7.0/MojibakeRepair-Setup-1.7.0-x64.exe)**：适合普通用户，按向导安装，可创建桌面快捷方式并支持卸载。
 - **便携版 ZIP**：完整解压后运行 `乱码修复工具.exe`；同级的 `乱码修复工具-cli.exe` 和 `_internal` 目录应一并保留。
 - **源码 ZIP**：用于开发、审阅和重新构建。
 
@@ -38,7 +40,7 @@ src/                 核心代码
 tests/               自动化验证
 packaging/           程序与安装包构建配置
 docs/                使用及发布文档
-release/1.6.1/       对外发布文件
+release/1.7.0/       对外发布文件
 build.ps1            构建入口
 requirements-dev.txt 开发依赖
 .build/              可清理的构建缓存

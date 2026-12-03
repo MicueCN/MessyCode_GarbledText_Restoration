@@ -278,7 +278,8 @@ def _decode_text(data: bytes) -> tuple[Optional[str], str, str]:
 
 
 class Scanner:
-    def __init__(self, root: Path, recursive: bool = False, full: bool = True, allow_existing_content: bool = False):
+    def __init__(self, root: Path, recursive: bool = False, full: bool = True,
+                 allow_existing_content: bool = False, scan_names: bool = True):
         # Keep the selected path separate from the base used to display
         # relative paths and to place outputs.  A selected file never turns
         # its siblings into scan/apply candidates.
@@ -287,6 +288,11 @@ class Scanner:
         self.root = self.target.parent if self.single_file else self.target
         self.recursive = recursive
         self.full = full
+        # ``scan_names`` is independent from ``full`` so callers can request
+        # content-only previews without first creating name repair proposals.
+        # Keep it at the end of the signature to preserve older positional
+        # callers (including ``allow_existing_content``).
+        self.scan_names = scan_names
         # Kept for callers of older versions; content now targets the source
         # path and never creates/replaces a separate .fixed output.
         self.allow_existing_content = allow_existing_content
@@ -448,7 +454,8 @@ class Scanner:
         self.files.clear()
         self.metadata_names.clear()
         self._collect(cancel)
-        self._metadata(progress, cancel)
+        if self.scan_names:
+            self._metadata(progress, cancel)
         # A name repair and a content repair for the same source intentionally
         # share one destination.  Different sources may never share a target.
         planned: dict[str, str] = {}
@@ -457,28 +464,29 @@ class Scanner:
             _check_cancel(cancel)
             if progress:
                 progress(index - 1, total, str(path))
-            new_name, pair, reason = self._name(path)
             source_key = os.path.normcase(str(path))
             destination = path
-            if new_name:
-                proposal = path.with_name(new_name)
-                key = os.path.normcase(str(proposal))
-                if proposal.exists() or key in planned:
-                    self.unrecognized.append((str(path), "修复后的文件名已存在或存在重复目标"))
-                else:
-                    self.fixable.append(RepairItem("name", str(path), str(proposal), pair, reason))
-                    planned[key] = source_key
-                    destination = proposal
-            elif reason:
-                prefix = recover_name_prefix(path.name)
-                if prefix:
-                    _, suffix = split_filename(path.name)
-                    self.partial.append(PartialName(
-                        str(path), prefix, f"{prefix}[乱码部分]{suffix}",
-                        f"{reason}；可恢复前缀：{prefix}（前缀建议，需手动补全并确认）",
-                    ))
-                else:
-                    self.unrecognized.append((str(path), reason))
+            if self.scan_names:
+                new_name, pair, reason = self._name(path)
+                if new_name:
+                    proposal = path.with_name(new_name)
+                    key = os.path.normcase(str(proposal))
+                    if proposal.exists() or key in planned:
+                        self.unrecognized.append((str(path), "修复后的文件名已存在或存在重复目标"))
+                    else:
+                        self.fixable.append(RepairItem("name", str(path), str(proposal), pair, reason))
+                        planned[key] = source_key
+                        destination = proposal
+                elif reason:
+                    prefix = recover_name_prefix(path.name)
+                    if prefix:
+                        _, suffix = split_filename(path.name)
+                        self.partial.append(PartialName(
+                            str(path), prefix, f"{prefix}[乱码部分]{suffix}",
+                            f"{reason}；可恢复前缀：{prefix}（前缀建议，需手动补全并确认）",
+                        ))
+                    else:
+                        self.unrecognized.append((str(path), reason))
             if self.full:
                 item, error = self._content(path, destination)
                 if item:

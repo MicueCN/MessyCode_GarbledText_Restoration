@@ -43,18 +43,33 @@ class WindowsDropTarget:
         wndproc_type = ctypes.WINFUNCTYPE(result, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
         # Keep the callback alive for as long as any HWND uses it.
         self.callback = wndproc_type(self._window_proc)
-        callback_pointer = ctypes.cast(self.callback, pointer)
-        root.update_idletasks()
-        hwnds = {root.winfo_id(), self.user32.GetAncestor(root.winfo_id(), 2)}
-        hwnds.update(widget.winfo_id() for widget in widgets)
+        self.refresh(widgets)
+
+    def refresh(self, widgets):
+        """Register current root/widget HWNDs after a Tk window-style change.
+
+        Call only from the ordinary Tk thread. Tk may recreate its outer
+        window when changing resizability; reuse this target and its callback
+        while dropping dead handles and leaving valid hooks untouched.
+        """
+        if self.closed:
+            raise RuntimeError("Cannot refresh a closed WindowsDropTarget")
         try:
+            self.root.update_idletasks()
+            for hwnd in list(self.original):
+                if not self.user32.IsWindow(hwnd):
+                    del self.original[hwnd]
+            root_hwnd = self.root.winfo_id()
+            hwnds = {root_hwnd, self.user32.GetAncestor(root_hwnd, 2)}
+            hwnds.update(widget.winfo_id() for widget in widgets)
+            callback_pointer = self.ctypes.cast(self.callback, self.ctypes.c_void_p)
             for hwnd in hwnds:
-                if not hwnd:
+                if not hwnd or hwnd in self.original:
                     continue
-                ctypes.set_last_error(0)
+                self.ctypes.set_last_error(0)
                 old = self.set_proc(hwnd, -4, callback_pointer)
                 if not old:
-                    raise ctypes.WinError(ctypes.get_last_error())
+                    raise self.ctypes.WinError(self.ctypes.get_last_error())
                 self.original[hwnd] = old
                 self.shell32.DragAcceptFiles(hwnd, True)
         except Exception:

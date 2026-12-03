@@ -3,6 +3,7 @@
 import os
 import queue
 import threading
+from dataclasses import replace
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
@@ -13,6 +14,7 @@ from fluent_widgets import FluentButton
 from fluent_views import DropZone, EmptyState, RoundedCard
 from display_support import enable_native_dpi, pixels, ui_scale
 from app_config import APP_NAME
+from compact_view import CompactView
 
 
 class RepairApp:
@@ -27,6 +29,17 @@ class RepairApp:
         self.items = []
         self.partial_items = []
         self.busy = False
+        self.operation = "idle"
+        self.compact_mode = False
+        self.compact_content = True
+        self.compact_names = True
+        self._job_id = 0
+        self._return_after_scan = False
+        self._clear_after_cancel = False
+        self._close_after_apply = False
+        self._closed = False
+        self._last_errors = []
+        self._compact_geometry = None
         self.preview_applied = False
         self.events = queue.Queue()
         self.cancel = threading.Event()
@@ -49,15 +62,18 @@ class RepairApp:
         self._window_icon.put("#FFFFFF", to=(15, 11, 18, 23))
         root.iconphoto(True, self._window_icon)
         self._build()
+        self.compact_view = CompactView(root, self.choose_source, self.toggle_compact_mode,
+                                        self.compact_apply, self.compact_cancel, self.return_main)
+        self.compact_view.set_modes(self.compact_content, self.compact_names)
         self.path_var.trace_add("write", self.path_changed)
         self.mode_var.trace_add("write", self.options_changed)
         self.recursive_var.trace_add("write", self.options_changed)
         root.protocol("WM_DELETE_WINDOW", self.close)
         try:
-            self.drop_target = WindowsDropTarget(root, (self.drop_zone, self.drop_label), self.folder_dropped)
+            self.drop_target = WindowsDropTarget(root, (self.drop_zone, self.compact_view.drop_zone), self.folder_dropped)
         except OSError as exc:
             self.status_var.set(f"拖拽未启用：{exc}。可使用“选择文件夹”。")
-        root.after(75, self.poll)
+        self._poll_id = root.after(75, self.poll)
 
     def _style(self):
         p = self.px
@@ -94,7 +110,9 @@ class RepairApp:
 
     def _build(self):
         p = self.px
-        header = ttk.Frame(self.root, padding=p((24, 15, 24, 8)))
+        self.main_frame = ttk.Frame(self.root)
+        self.main_frame.pack(fill="both", expand=True)
+        header = ttk.Frame(self.main_frame, padding=p((24, 15, 24, 8)))
         header.pack(fill="x")
         mark = tk.Canvas(header, width=p(54), height=p(54), bg="#F5F7FB", highlightthickness=p(0))
         mark.pack(side="left", padx=p((0, 14)))
@@ -108,8 +126,10 @@ class RepairApp:
         titles.pack(side="left")
         ttk.Label(titles, text="乱码修复", style="Title.TLabel").pack(anchor="w")
         ttk.Label(titles, text="快速修复文件名或内容中的乱码", style="Muted.TLabel").pack(anchor="w", pady=p((3, 0)))
+        self.compact_button = FluentButton(header, text="以小窗口显示", icon="file", command=self.enter_compact)
+        self.compact_button.pack(side="right")
 
-        controls = ttk.Frame(self.root, padding=p((26, 0, 24, 4)))
+        controls = ttk.Frame(self.main_frame, padding=p((26, 0, 24, 4)))
         controls.pack(fill="x")
         ttk.Label(controls, text="检测范围", font=("Microsoft YaHei UI", 10, "bold")).pack(side="left", padx=p((0, 22)))
         self.name_radio = ttk.Radiobutton(controls, text="仅文件名（快速）", variable=self.mode_var, value="names")
@@ -120,13 +140,13 @@ class RepairApp:
         self.recursive_check.pack(side="left")
         self.scope_controls = (self.name_radio, self.full_radio, self.recursive_check)
 
-        self.drop_zone = DropZone(self.root, command=self.choose_source)
+        self.drop_zone = DropZone(self.main_frame, command=self.choose_source)
         self.drop_zone.configure(height=p(88))
         self.drop_zone.pack(fill="x", padx=p(24), pady=p((2, 10)))
         # Keep both original drop receiver attributes for native-drop diagnostics.
         self.drop_label = self.drop_zone
 
-        top = ttk.Frame(self.root, padding=p((24, 0, 24, 0)))
+        top = ttk.Frame(self.main_frame, padding=p((24, 0, 24, 0)))
         top.pack(fill="x")
         top.columnconfigure(0, weight=1)
         path_row = tk.Frame(top, bg="#FFFFFF", highlightbackground="#DCE3EF", highlightthickness=p(1))
@@ -148,7 +168,7 @@ class RepairApp:
         self.scan_button = FluentButton(top, text="开始检测", icon="play", command=self.scan, variant="primary")
         self.scan_button.grid(row=1, column=3, padx=p((10, 0)))
 
-        scan_status = ttk.Frame(self.root, padding=p((25, 4, 25, 5)))
+        scan_status = ttk.Frame(self.main_frame, padding=p((25, 4, 25, 5)))
         scan_status.pack(fill="x")
         self.scan_summary = tk.StringVar(value="等待检测")
         ttk.Label(scan_status, textvariable=self.scan_summary, style="Muted.TLabel", font=("Microsoft YaHei UI", 9)).pack(side="right", padx=p((14, 0)))
@@ -158,7 +178,7 @@ class RepairApp:
         self.progress = ttk.Progressbar(progress_track, mode="determinate")
         self.progress.place(x=0, y=0, relwidth=1, height=p(3))
 
-        footer = ttk.Frame(self.root, padding=p((24, 9, 24, 10)))
+        footer = ttk.Frame(self.main_frame, padding=p((24, 9, 24, 10)))
         footer.pack(side="bottom", fill="x")
         actions = ttk.Frame(footer)
         actions.pack(fill="x")
@@ -182,7 +202,7 @@ class RepairApp:
         self.status_label.grid(row=0, column=0, sticky="ew")
         ttk.Label(bottom, text="单击勾选 · 双击编辑名称", style="Muted.TLabel", font=("Microsoft YaHei UI", 9)).grid(row=0, column=1, padx=p((16, 0)))
 
-        self.results_card = RoundedCard(self.root, background="#F5F7FB", highlightthickness=p(0))
+        self.results_card = RoundedCard(self.main_frame, background="#F5F7FB", highlightthickness=p(0))
         self.results_card.pack(fill="both", expand=True, padx=p(24), pady=p((0, 0)))
         body = self.results_card.body
         tabbar = tk.Frame(body, bg="#FFFFFF")
@@ -288,12 +308,15 @@ class RepairApp:
         if self.preview_applied:
             text = "操作已完成 · 请重新检测"
         elif self.busy:
-            text = "正在检测…"
+            text = "正在修复…" if self.operation == "applying" else "正在检测…"
         elif self.scanner:
             text = f"已勾选 {selected} / {len(self.items)} 项"
         else:
             text = "尚未检测"
         self.selection_var.set(text)
+        if hasattr(self, "compact_view"):
+            self.compact_view.set_busy(self.operation)
+            self.compact_view.confirm_button.configure(state="normal" if available and selected else "disabled")
 
     def _tree_tab(self, title, readonly, partial=False):
         p = self.px
@@ -335,6 +358,130 @@ class RepairApp:
         tree.bind("<Configure>", lambda event: self._position_empty_state(tree, empty))
         return tree
 
+    def enter_compact(self):
+        if self.busy or self.compact_mode:
+            return
+        self._main_state = self.root.state()
+        if self._main_state == "zoomed":
+            self.root.state("normal")
+        self.root.update_idletasks()
+        self._main_geometry = self.root.geometry()
+        self._main_minsize = self.root.minsize()
+        self._main_resizable = self.root.resizable()
+        self.compact_mode = True
+        self.main_frame.pack_forget()
+        self.compact_view.pack(fill="both", expand=True)
+        # 250 x 170 layout pixels produce a roughly 500 x 400 outer window
+        # on the user's 200% display, including the native title bar/borders.
+        width, height = self.px(250), self.px(170)
+        x = max(0, min(self.root.winfo_x(), self.root.winfo_screenwidth() - width - self.px(12)))
+        y = max(0, min(self.root.winfo_y(), self.root.winfo_screenheight() - height - self.px(40)))
+        self.root.minsize(width, height)
+        self.root.resizable(False, False)
+        self.root.geometry(self._compact_geometry or f"{width}x{height}+{x}+{y}")
+        self._refresh_drop_target()
+        self.compact_view.set_source(self.path_var.get())
+        self.clear_preview()
+        raw = self.path_var.get().strip()
+        if raw and Path(raw).exists():
+            self.scan()
+        else:
+            self.compact_view.set_status("等待拖入")
+
+    def return_main(self):
+        if not self.compact_mode or self.operation == "applying":
+            return
+        if self.busy:
+            self._return_after_scan = True
+            self.cancel.set()
+            self.operation = "cancelling"
+            self.compact_view.set_status("正在停止检测…")
+            self._refresh_actions()
+            return
+        self._compact_geometry = self.root.geometry()
+        self.compact_view.hide_tooltips()
+        self.compact_view.pack_forget()
+        self.compact_mode = False
+        self.root.minsize(*self._main_minsize)
+        self.root.resizable(*self._main_resizable)
+        self.root.geometry(self._main_geometry)
+        self.main_frame.pack(fill="both", expand=True)
+        if self._main_state == "zoomed":
+            self.root.state("zoomed")
+        self._refresh_drop_target()
+        self.clear_preview()
+        raw = self.path_var.get().strip()
+        if raw and Path(raw).exists():
+            self.scan()
+        elif self._last_errors:
+            self.status_var.set("；".join(self._last_errors))
+
+    def toggle_compact_mode(self, kind):
+        if self.busy:
+            return
+        if kind == "content":
+            if not self.compact_names:
+                return
+            self.compact_content = not self.compact_content
+        elif kind == "names":
+            if not self.compact_content:
+                return
+            self.compact_names = not self.compact_names
+        else:
+            return
+        self.compact_view.set_modes(self.compact_content, self.compact_names)
+        self.clear_preview()
+        if self.path_var.get().strip():
+            self.scan()
+
+    def _refresh_drop_target(self):
+        if self.drop_target:
+            try:
+                self.drop_target.refresh((self.drop_zone, self.compact_view.drop_zone))
+            except OSError as exc:
+                self.drop_target = None
+                self._last_errors = [f"拖拽未启用：{exc}。可点击拖放区选择文件。"]
+                self.status_var.set(self._last_errors[0])
+
+    def compact_cancel(self):
+        if self.operation == "applying":
+            return
+        if self.busy:
+            self._clear_after_cancel = True
+            self.cancel.set()
+            self.operation = "cancelling"
+            self.compact_view.set_status("正在取消…")
+            self._refresh_actions()
+            return
+        self.path_var.set("")
+        self.clear_preview()
+        self._last_errors = []
+        self.compact_view.set_source("")
+        self.compact_view.set_status("等待拖入")
+
+    def _set_work_controls(self):
+        state = "disabled" if self.busy else "normal"
+        for control in (self.choose_button, self.file_button, self.path_entry,
+                        self.scan_button, self.undo_button, self.compact_button, *self.scope_controls):
+            control.configure(state=state)
+        self.cancel_button.configure(state="normal" if self.operation == "scanning" else "disabled")
+        self._refresh_actions()
+
+    def _compact_scan_status(self):
+        if not self.compact_mode or self.scanner is None:
+            return
+        count = sum(item.selected for item in self.items)
+        other = len(self.partial_items) + len(self.scanner.unrecognized)
+        if count:
+            text = f"检测成功 · 可转换 {count} 项"
+            if other:
+                text = f"部分可转换 {count} 项，其余请返回主界面查看详情"
+            self.compact_view.set_status(text, "success" if not other else "warning")
+        elif other:
+            self.compact_view.set_status("无法转换，请返回主界面查看详情", "error")
+        else:
+            self.compact_view.set_status("检测成功 · 无需转换", "ready")
+
     def choose_source(self):
         if self.busy:
             return
@@ -342,7 +489,8 @@ class RepairApp:
         menu.add_command(label="选择文件…", command=self.choose_file)
         menu.add_command(label="选择文件夹…", command=self.choose)
         try:
-            menu.tk_popup(self.drop_zone.winfo_rootx() + self.drop_zone.winfo_width() // 2 - self.px(70), self.drop_zone.winfo_rooty() + self.px(70))
+            zone = self.compact_view.drop_zone if self.compact_mode else self.drop_zone
+            menu.tk_popup(zone.winfo_rootx() + zone.winfo_width() // 2 - self.px(70), zone.winfo_rooty() + zone.winfo_height())
         finally:
             menu.grab_release()
 
@@ -352,14 +500,24 @@ class RepairApp:
             return
         if len(paths) != 1:
             self.status_var.set("每次请拖入一个文件或文件夹。当前预览保留。")
+            if getattr(self, "compact_mode", False):
+                self.compact_view.set_status("每次请拖入一个文件或文件夹", "warning")
             return
         path = Path(paths[0])
         if not path.is_file() and not path.is_dir():
             self.status_var.set("拖入的路径不存在或不可读取。当前预览保留。")
+            if getattr(self, "compact_mode", False):
+                self.path_var.set(str(path))
+                self._last_errors = [f"拖入的路径不存在或不可读取：{path}"]
+                self.compact_view.set_status("无法转换，请返回主界面查看详情", "error")
             return
+        self._last_errors = []
         self.path_var.set(str(path))
         kind = "文件" if path.is_file() else "文件夹"
         self.status_var.set(f"已选择{kind}：{path}。点击“开始检测”后生成预览。")
+        if getattr(self, "compact_mode", False):
+            self.compact_view.set_source(str(path))
+            self.scan()
 
     def clear_preview(self):
         self.items = []
@@ -391,6 +549,7 @@ class RepairApp:
             else:
                 self.drop_zone.set_status("拖入文件或文件夹到此处", "支持拖放文件或文件夹，也可点击选择")
             self.status_var.set("路径已更新，点击“开始检测”生成预览。")
+            self.compact_view.set_source(raw)
 
     def options_changed(self, *args):
         options = (self.mode_var.get(), self.recursive_var.get())
@@ -421,83 +580,106 @@ class RepairApp:
             return
         raw = self.path_var.get().strip().strip('"')
         if not raw or not (Path(raw).is_file() or Path(raw).is_dir()):
-            messagebox.showerror("路径错误", "请选择或拖入有效文件或文件夹。", parent=self.root)
+            if self.compact_mode:
+                self.compact_view.set_status("无法转换，请返回主界面查看详情", "error")
+                self._last_errors = [f"路径不存在或不可读取：{raw}"]
+            else:
+                messagebox.showerror("路径错误", "请选择或拖入有效文件或文件夹。", parent=self.root)
             return
         self.path_var.set(raw)
         self.clear_preview()
         self.busy = True
+        self.operation = "scanning"
+        self._job_id += 1
+        job_id = self._job_id
         self.cancel.clear()
-        self.choose_button.configure(state="disabled")
-        self.file_button.configure(state="disabled")
-        self.path_entry.configure(state="disabled")
-        self.scan_button.configure(state="disabled")
-        self.apply_button.configure(state="disabled")
-        self.complete_button.configure(state="disabled")
-        self.undo_button.configure(state="disabled")
-        self.cancel_button.configure(state="normal")
-        for control in self.scope_controls:
-            control.configure(state="disabled")
+        self._set_work_controls()
         self.status_var.set("正在收集文件与名称引用……")
         self.progress.configure(value=0)
         self.scan_summary.set("正在检测…")
         self.drop_zone.set_status("正在检测文件，请稍候", "正在收集文件与名称引用…", tone="busy")
-        self._refresh_actions()
+        if self.compact_mode:
+            self.compact_view.set_status("正在检测…")
         self._refresh_empty_states()
         recursive = self.recursive_var.get()
-        full = self.mode_var.get() == "full"
+        full = self.compact_content if self.compact_mode else self.mode_var.get() == "full"
+        scan_names = self.compact_names if self.compact_mode else True
 
         def work():
             try:
-                scanner = Scanner(Path(raw), recursive=recursive, full=full)
-                scanner.scan(progress=lambda done, total, current: self.events.put(("progress", done, total, current)), cancel=self.cancel)
-                self.events.put(("done", scanner))
+                scanner = Scanner(Path(raw), recursive=recursive, full=full, scan_names=scan_names)
+                scanner.scan(progress=lambda done, total, current: self.events.put((job_id, "progress", done, total, current)), cancel=self.cancel)
+                self.events.put((job_id, "done", scanner))
             except InterruptedError:
-                self.events.put(("cancelled",))
+                self.events.put((job_id, "cancelled"))
             except Exception as exc:
-                self.events.put(("error", str(exc)))
+                self.events.put((job_id, "error", str(exc)))
         threading.Thread(target=work, daemon=True, name="folder-scan").start()
 
     def poll(self):
+        if self._closed:
+            return
         latest_progress = None
         try:
             if self.drop_target:
                 self.drop_target.process_pending()
             for _ in range(128):
                 event = self.events.get_nowait()
-                if event[0] == "progress":
+                job_id, kind, *payload = event
+                if job_id != self._job_id:
+                    continue
+                if kind == "progress":
                     latest_progress = event
+                elif kind == "applied":
+                    self._finish_apply(*payload)
+                    if self._closed:
+                        return
                 else:
                     self.busy = False
-                    self.choose_button.configure(state="normal")
-                    self.file_button.configure(state="normal")
-                    self.path_entry.configure(state="normal")
-                    self.scan_button.configure(state="normal")
-                    self.undo_button.configure(state="normal")
-                    self.cancel_button.configure(state="disabled")
-                    for control in self.scope_controls:
-                        control.configure(state="normal")
-                    if event[0] == "done":
-                        self.show_scan(event[1])
-                    elif event[0] == "cancelled":
+                    self.operation = "idle"
+                    # Cancellation wins even if the worker queued its result
+                    # immediately before the click reached the Tk event loop.
+                    if self.cancel.is_set():
+                        kind = "cancelled"
+                    if kind == "done":
+                        self.show_scan(payload[0])
+                        self._compact_scan_status()
+                    elif kind == "cancelled":
                         self.status_var.set("检测已取消，未修改任何文件。")
                         self.scan_summary.set("检测已取消")
                         self.drop_zone.set_status("检测已取消", "可以重新开始检测，文件未被修改")
+                        if self.compact_mode:
+                            self.compact_view.set_status("检测已取消")
                     else:
-                        self.status_var.set(f"检测失败：{event[1]}")
+                        self._last_errors = [f"检测失败：{payload[0]}"]
+                        self.status_var.set(self._last_errors[0])
                         self.scan_summary.set("检测失败")
                         self.drop_zone.set_status("检测未完成", "请检查文件路径后重试")
-                    self._refresh_actions()
+                        if self.compact_mode:
+                            self.compact_view.set_status("无法转换，请返回主界面查看详情", "error")
+                    self._set_work_controls()
                     self._refresh_empty_states()
+                    if self._clear_after_cancel:
+                        self._clear_after_cancel = False
+                        self.compact_cancel()
+                    if self._return_after_scan:
+                        self._return_after_scan = False
+                        self.return_main()
         except queue.Empty:
             pass
-        if latest_progress and self.busy:
-            _, done, total, current = latest_progress
+        if latest_progress and self.operation == "scanning" and latest_progress[0] == self._job_id:
+            _, _, done, total, current = latest_progress
             self.progress.configure(maximum=max(total, 1), value=done)
             self.scan_summary.set(f"正在检测 {done} / {total}")
             self.status_var.set(f"检测中 {done}/{total}：{current}")
-        self.root.after(75, self.poll)
+            if self.compact_mode:
+                self.compact_view.set_status(f"正在检测 {done} / {total}")
+        self._poll_id = self.root.after(75, self.poll)
 
     def show_scan(self, scanner):
+        for error in self._last_errors:
+            scanner.unrecognized.append((str(scanner.target), error))
+        self._last_errors = []
         self.scanner = scanner
         self.items = scanner.fixable
         self.partial_items = list(getattr(scanner, "partial", []))
@@ -520,7 +702,7 @@ class RepairApp:
         self._refresh_result_counts()
         self._refresh_actions()
         note = ""
-        if not getattr(scanner, "single_file", False) and not scanner.recursive and any(p.is_dir() for p in scanner.root.iterdir()):
+        if not getattr(scanner, "single_file", False) and not scanner.recursive and scanner.root.is_dir() and any(p.is_dir() for p in scanner.root.iterdir()):
             note = " 子目录未扫描；需要时勾选“包含子文件夹”再检测。"
         self.status_var.set(f"已扫描 {len(scanner.files)} 个文件：可修复 {len(self.items)} 项，部分可恢复 {len(self.partial_items)} 项，无法识别 {len(scanner.unrecognized)} 项。预览未修改文件。{note}")
 
@@ -625,6 +807,8 @@ class RepairApp:
         self._refresh_content_destinations()
 
     def apply(self):
+        if self.compact_mode:
+            return self.compact_apply()
         selected = [item for item in self.items if item.selected]
         if self.busy or self.preview_applied or not selected:
             return
@@ -637,6 +821,63 @@ class RepairApp:
         self.status_var.set(f"修复完成：成功 {ok}，失败 {bad}。日志：{self.application_dir / 'logs'}")
         if errors:
             messagebox.showwarning("部分失败", "\n".join(errors[:8]), parent=self.root)
+
+    def compact_apply(self):
+        if not self.compact_mode or self.busy or self.preview_applied:
+            return
+        selected = [replace(item) for item in self.items if item.selected]
+        if not selected:
+            return
+        source_path = self.path_var.get()
+        self.busy = True
+        self.operation = "applying"
+        self._job_id += 1
+        job_id = self._job_id
+        self.compact_view.hide_tooltips()
+        self.compact_view.set_status("正在修复…")
+        self._set_work_controls()
+
+        def work():
+            try:
+                result = self.apply_items(selected)
+            except Exception as exc:
+                result = (0, len(selected), [str(exc)])
+            self.events.put((job_id, "applied", result, selected, source_path))
+
+        # A write must finish before process exit. Only the Tk thread renders
+        # results; the worker never reads a Tk variable or calls a widget.
+        self._apply_worker = threading.Thread(target=work, daemon=False, name="compact-repair")
+        self._apply_worker.start()
+
+    def _finish_apply(self, result, selected, source_path):
+        ok, bad, errors = result
+        self.busy = False
+        self.operation = "idle"
+        self.preview_applied = True
+        self._last_errors = list(errors)
+        if bad and not self._last_errors:
+            self._last_errors = [f"本次修复成功 {ok} 项，失败 {bad} 项。请查看日志。"]
+        effective_path = source_path
+        for item in selected:
+            if (item.kind == "name" and item.path == source_path
+                    and not Path(source_path).exists() and Path(item.new_path).exists()):
+                effective_path = item.new_path
+                break
+        # Avoid the path trace clearing the operation's finished result.
+        if effective_path != self.path_var.get():
+            self.busy = True
+            self.path_var.set(effective_path)
+            self.busy = False
+        self.compact_view.set_source(effective_path)
+        self.drop_zone.set_status("修复操作已完成", f"成功 {ok} 项 · 失败 {bad} 项 · 可重新检测确认结果", tone="success")
+        self.status_var.set(f"修复完成：成功 {ok}，失败 {bad}。日志：{self.application_dir / 'logs'}")
+        message = f"修复完成 · 成功 {ok} 项 · 失败 {bad} 项"
+        if bad:
+            message += "，请返回主界面查看详情"
+        self.compact_view.set_status(message, "warning" if bad else "success")
+        self._set_work_controls()
+        if self._close_after_apply:
+            self.close()
 
     def rollback(self):
         if self.busy:
@@ -655,7 +896,17 @@ class RepairApp:
         os.startfile(folder)
 
     def close(self):
+        if self._closed:
+            return
+        if self.operation == "applying":
+            self._close_after_apply = True
+            self.compact_view.set_status("正在修复，完成后关闭…")
+            return
+        self._closed = True
         self.cancel.set()
+        self.compact_view.hide_tooltips()
+        if getattr(self, "_poll_id", None):
+            self.root.after_cancel(self._poll_id)
         if self.drop_target:
             self.drop_target.close()
         self.root.destroy()
