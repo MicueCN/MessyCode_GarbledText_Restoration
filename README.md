@@ -10,11 +10,10 @@
 
 从 [GitHub Releases 下载 v1.7.0](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/tag/v1.7.0)。本地构建产物位于 `release/1.7.0/`：
 
-- **[安装包](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/download/v1.7.0/MojibakeRepair-Setup-1.7.0-x64.exe)**：适合普通用户，按向导安装，可创建桌面快捷方式并支持卸载。
 - **便携版 ZIP**：完整解压后运行 `乱码修复工具.exe`；同级的 `乱码修复工具-cli.exe` 和 `_internal` 目录应一并保留。
 - **源码 ZIP**：用于开发、审阅和重新构建。
 
-安装版和便携版支持 **Windows 10 2004（19041）及以上版本、Windows 11 x64**。包内包含 Python、Tcl/Tk 运行环境，无需预装 Python 或联网下载依赖。
+便携版支持 **Windows 10 2004（19041）及以上版本、Windows 11 x64**。包内包含 Python、Tcl/Tk 运行环境，无需预装 Python 或联网下载依赖。
 
 ## 使用
 
