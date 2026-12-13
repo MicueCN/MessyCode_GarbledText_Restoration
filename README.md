@@ -1,6 +1,6 @@
 # 乱码修复工具
 
-版本 **1.7.0**。用于检测和修复文件名及文本内容中的常见乱码，支持修复预览、小窗口连续处理、部分名称手动补全、批量选择、日志和撤销。
+版本 **1.7.1**。用于检测和修复文件名及文本内容中的常见乱码，支持修复预览、小窗口连续处理、部分名称手动补全、批量选择、日志和撤销。
 
 界面采用浅色 Fluent 风格，默认窗口 1080×760 逻辑像素，支持原生 DPI 高清渲染。应用名称不附带版本号。
 
@@ -8,12 +8,13 @@
 
 ## 下载包与运行环境
 
-从 [GitHub Releases 下载 v1.7.0](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/tag/v1.7.0)。本地构建产物位于 `release/1.7.0/`：
+从 [GitHub Releases 下载 v1.7.1](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/tag/v1.7.1)。本地构建产物位于 `release/1.7.1/`：
 
+- **[安装包](https://github.com/MicueCN/MessyCode_GarbledText_Restoration/releases/download/v1.7.1/MojibakeRepair-Setup-1.7.1-x64.exe)**：按向导安装，更新时沿用原安装目录、快捷方式和用户数据。
 - **便携版 ZIP**：完整解压后运行 `乱码修复工具.exe`；同级的 `乱码修复工具-cli.exe` 和 `_internal` 目录应一并保留。
 - **源码 ZIP**：用于开发、审阅和重新构建。
 
-便携版支持 **Windows 10 2004（19041）及以上版本、Windows 11 x64**。包内包含 Python、Tcl/Tk 运行环境，无需预装 Python 或联网下载依赖。
+安装版和便携版支持 **Windows 10 2004（19041）及以上版本、Windows 11 x64**。包内包含 Python、Tcl/Tk 运行环境，无需预装 Python 或联网下载依赖。
 
 ## 使用
 
@@ -39,7 +40,7 @@ src/                 核心代码
 tests/               自动化验证
 packaging/           程序与安装包构建配置
 docs/                使用及发布文档
-release/1.7.0/       对外发布文件
+release/1.7.1/       对外发布文件
 build.ps1            构建入口
 requirements-dev.txt 开发依赖
 .build/              可清理的构建缓存

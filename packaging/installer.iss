@@ -1,6 +1,6 @@
 ﻿; Reproducible per-user installer. Build with ISCC /DSourceDir=... /DOutputDir=...
 #ifndef AppVersion
-  #define AppVersion "1.7.0"
+  #define AppVersion "1.7.1"
 #endif
 #ifndef SourceDir
   #error SourceDir must point to the verified PyInstaller onedir bundle.
