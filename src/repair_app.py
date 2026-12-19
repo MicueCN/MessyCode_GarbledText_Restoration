@@ -117,11 +117,12 @@ class RepairApp:
         style.map("Treeview.Heading", background=[("active", "#EDF2FC")])
         style.map("Treeview", background=[("selected", "#EAF1FF")], foreground=[("selected", "#245FC9")])
         style.configure("Horizontal.TProgressbar", troughcolor="#E9EEF7", background="#3978F6", borderwidth=p(0), thickness=p(3), bordercolor="#E9EEF7", lightcolor="#3978F6", darkcolor="#3978F6")
-        style.configure("Vertical.TScrollbar", arrowsize=p(10), width=p(10), background="#D8E0EC", troughcolor="#FAFBFD", borderwidth=p(0))
-        style.configure("Horizontal.TScrollbar", arrowsize=p(10), width=p(10), background="#D8E0EC", troughcolor="#FAFBFD", borderwidth=p(0))
-        for direction, sticky in (("Vertical", "ns"), ("Horizontal", "we")):
-            style.layout(f"{direction}.TScrollbar", [(f"{direction}.Scrollbar.trough", {"sticky": sticky, "children": [(f"{direction}.Scrollbar.thumb", {"expand": True, "sticky": "nswe"})]})])
-            style.configure(f"{direction}.TScrollbar", bordercolor="#FAFBFD", lightcolor="#D8E0EC", darkcolor="#D8E0EC", gripcount=0)
+        # Keep clam's native thumb geometry and hit targets for dragging.
+        for axis in ("Vertical", "Horizontal"):
+            name = f"{axis}.TScrollbar"
+            style.configure(name, arrowsize=p(15), width=p(15), background="#ACBCD1",
+                            troughcolor="#EDF2F8", borderwidth=0, gripcount=0)
+            style.map(name, background=[("pressed", "#597BAD"), ("active", "#7696C4")])
 
     def _check_images(self):
         size = self.px(16)
@@ -241,7 +242,7 @@ class RepairApp:
         self.select_button.grid(row=0, column=0)
         self.deselect_button = FluentButton(actions, text="全不选", icon="clear", command=lambda: self.select_all(False), state="disabled")
         self.deselect_button.grid(row=0, column=1, padx=p(10))
-        self.complete_button = FluentButton(actions, text="补全部分名称", icon="complete", command=self.complete_partial, state="disabled")
+        self.complete_button = FluentButton(actions, text="补全部分名称", icon="complete", command=self._review_next_partial, state="disabled")
         self.complete_button.grid(row=0, column=2)
         actions.columnconfigure(3, weight=1)
         self.undo_button = FluentButton(actions, text="撤销上次修复", icon="undo", command=self.rollback)
@@ -268,6 +269,7 @@ class RepairApp:
         self.result_tree.bind("<Button-1>", self.toggle)
         self.result_tree.bind("<space>", self.toggle_selected)
         self.result_tree.bind("<Double-1>", self.edit_name)
+        self.result_tree.bind("<Return>", self._open_partial)
         self._refresh_result_counts()
         self.root.bind("<Configure>", self._resize_status, add="+")
 
@@ -305,11 +307,12 @@ class RepairApp:
         if self.result_filters[1]:
             for index, item in enumerate(self.partial_items):
                 if index not in self._completed_partial_ids:
-                    rows.append((f"partial:{index}", "partial", ("!", "部分可恢复", self._relative_path(item.path),
+                    rows.append((f"partial:{index}", "partial", ("☐" if item.from_heading else "补全", "部分可恢复", self._relative_path(item.path),
                                  item.suggested_name, "Word 首行推测" if item.from_heading else item.prefix, item.reason)))
         if self.result_filters[2] and self.scanner:
             for index, (path, reason) in enumerate(self.scanner.unrecognized):
                 rows.append((f"bad:{index}", "bad", ("×", "无法识别", self._relative_path(path), "—", "—", reason)))
+        self._fit_columns(rows)
         for index, (iid, category, values) in enumerate(rows):
             tree.insert("", "end", iid=iid, tags=("odd" if index % 2 else "even", category), values=values)
         for iid in previous_selection:
@@ -358,14 +361,44 @@ class RepairApp:
             self.filter_buttons[index].set_state(selected=self.result_filters[index], count=count)
         self._render_results()
 
+    def _open_partial(self, event=None):
+        selection = self.result_tree.selection()
+        if selection and selection[0].startswith("partial:"):
+            self.complete_partial()
+            return "break"
+
+    def _review_next_partial(self):
+        # Show the original name even when reviewing the first available row.
+        if self.busy or self.preview_applied or not self._result_counts()[1]:
+            return
+        if not self.result_filters[1]:
+            self.toggle_result_filter(1)
+        tree = self.result_tree
+        if not tree.selection() or not tree.selection()[0].startswith("partial:"):
+            iid = next((row for row in tree.get_children() if row.startswith("partial:")), None)
+            if iid is None:
+                return
+            tree.selection_set(iid)
+            tree.focus(iid)
+            tree.see(iid)
+        self.complete_partial()
+
     def _refresh_actions(self):
         selected = sum(item.selected for item in self.items)
         available = bool(self.items) and not self.busy and not self.preview_applied
-        self.apply_button.configure(state="normal" if available and selected else "disabled")
+        partial = self._result_counts()[1] > 0 and not self.busy and not self.preview_applied
+        review = partial and not self.items and not self.compact_mode
+        # A review opens an editable prompt. No file writes until the
+        # separate repair action, even when a full suggestion is available.
+        self.apply_button.configure(
+            text="核对名称" if review else "确定修复",
+            command=self._review_next_partial if review else self.apply,
+            state="normal" if review or (available and selected) else "disabled",
+        )
         self.select_button.configure(state="normal" if available else "disabled")
         self.deselect_button.configure(state="normal" if available else "disabled")
-        partial = self._result_counts()[1] > 0 and not self.busy and not self.preview_applied
-        self.complete_button.configure(state="normal" if partial else "disabled")
+        self.complete_button.configure(text="核对 / 补全名称" if partial else "补全部分名称",
+                                       state="normal" if partial else "disabled")
         if self.preview_applied:
             text = "操作已完成 · 请重新检测"
         elif self.busy:
@@ -373,12 +406,26 @@ class RepairApp:
         elif self.scanner:
             visible = len(self.result_tree.get_children())
             text = f"显示 {visible} 项 · 已勾选 {selected} / {len(self.items)} 项"
+            if partial:
+                text += f" · {self._result_counts()[1]} 项待核对"
         else:
             text = "尚未检测"
         self.selection_var.set(text)
         if hasattr(self, "compact_view"):
             self.compact_view.set_busy(self.operation)
             self.compact_view.confirm_button.configure(state="normal" if available and selected else "disabled")
+
+    def _fit_columns(self, rows):
+        # A Treeview clips text within each column. Scrolling the viewport
+        # alone cannot reveal it, so size each column to its longest value.
+        font = self._result_font
+        for col, baseline in self._column_widths.items():
+            if col in ("select", "kind"):
+                continue
+            slot = self.result_tree["columns"].index(col)
+            values = {str(row[2][slot]) for row in rows}
+            required = max((font.measure(value) for value in values), default=0) + self.px(24)
+            self.result_tree.column(col, width=max(baseline, required), minwidth=baseline)
 
     def _result_table(self, parent):
         p = self.px
@@ -388,24 +435,22 @@ class RepairApp:
         tree = ttk.Treeview(frame, columns=columns, show="headings", selectmode="browse")
         headings = {"select": ("选择", 48), "kind": ("类型", 96), "old": ("原文件 / 路径", 235),
                     "new": ("修复结果", 210), "pair": ("依据 / 编码", 145), "reason": ("说明", 235)}
+        self._column_widths = {key: p(width) for key, (_, width) in headings.items()}
+        self._result_font = tkfont.Font(root=parent, font=ttk.Style(parent).lookup("Treeview", "font"))
         for col in columns:
             label, width = headings[col]
             tree.heading(col, text=label)
             tree.column(col, width=p(width), minwidth=p(40), anchor="center" if col in {"select", "kind"} else "w",
-                        stretch=col in {"old", "new", "reason"})
+                        stretch=False)
         tree.grid(row=0, column=0, sticky="nsew")
         yscroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         yscroll.grid(row=0, column=1, sticky="ns")
         xscroll = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
         xscroll.grid(row=1, column=0, sticky="ew")
-        def update_scrollbar(scrollbar, first, last):
-            scrollbar.set(first, last)
-            if float(first) <= 0 and float(last) >= 1:
-                scrollbar.grid_remove()
-            else:
-                scrollbar.grid()
-        tree.configure(yscrollcommand=lambda first, last: update_scrollbar(yscroll, first, last),
-                       xscrollcommand=lambda first, last: update_scrollbar(xscroll, first, last))
+        self.result_xscroll = xscroll
+        self.result_yscroll = yscroll
+        tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+        tree.bind("<Shift-MouseWheel>", self._scroll_result_x)
         tree.tag_configure("even", background="#FFFFFF")
         tree.tag_configure("odd", background="#F9FBFE")
         tree.tag_configure("partial", foreground="#A16E22")
@@ -415,6 +460,10 @@ class RepairApp:
         self.result_empty = EmptyState(tree)
         tree.bind("<Configure>", lambda event: self._position_empty_state(tree, self.result_empty))
         return tree
+
+    def _scroll_result_x(self, event):
+        self.result_tree.xview_scroll(-3 if event.delta > 0 else 3, "units")
+        return "break"
 
     def enter_compact(self):
         if self.busy or self.compact_mode:
@@ -586,6 +635,7 @@ class RepairApp:
         self.apply_button.configure(state="disabled")
         self.complete_button.configure(state="disabled")
         self.progress.configure(value=0)
+        self.result_tree.xview_moveto(0)
         self.scan_summary.set("等待检测")
         self._refresh_result_counts()
         self._refresh_actions()
@@ -746,9 +796,11 @@ class RepairApp:
         note = ""
         if not getattr(scanner, "single_file", False) and not scanner.recursive and scanner.root.is_dir() and any(p.is_dir() for p in scanner.root.iterdir()):
             note = " 子目录未扫描；需要时勾选“包含子文件夹”再检测。"
+        if self.partial_items:
+            note += " 勾选建议名或点击“补全”，核对后再确定修复。"
         self.status_var.set(f"已扫描 {len(scanner.files)} 个文件：可修复 {len(self.items)} 项，部分可恢复 {len(self.partial_items)} 项，无法识别 {len(scanner.unrecognized)} 项。预览未修改文件。{note}")
 
-    def complete_partial(self):
+    def complete_partial(self, accept_suggestion=False):
         if self.busy or self.preview_applied or not self._result_counts()[1]:
             return
         selection = self.result_tree.selection()
@@ -767,7 +819,11 @@ class RepairApp:
         else:
             title = "手动补全名称"
             prompt = f"前缀建议：{partial.prefix}\n请自行补全缺失部分（保留扩展名）："
-        name = simpledialog.askstring(title, prompt, initialvalue=partial.suggested_name, parent=self.root)
+        prompt = f"原文件：{Path(partial.path).name}\n{prompt}"
+        if accept_suggestion and partial.from_heading:
+            name = partial.suggested_name
+        else:
+            name = simpledialog.askstring(title, prompt, initialvalue=partial.suggested_name, parent=self.root)
         if name is None:
             return
         if not name or name in {".", ".."} or name.endswith((".", " ")) or any(c in '<>:"/\\|?*�' or ord(c) < 32 for c in name) or "[乱码部分]" in name:
@@ -792,13 +848,21 @@ class RepairApp:
         self._completed_partial_ids.add(partial_index)
         self.result_filters[0] = True
         self._refresh_result_counts()
-        self._render_results(focus=f"fix:{index}")
-        self.status_var.set("已将手动补全的名称加入“可修复”预览；点击“确定修复”后才会改动文件。")
+        row_id = f"fix:{index}"
+        self.result_tree.selection_set(row_id)
+        self.result_tree.focus(row_id)
+        self.result_tree.see(row_id)
+        self.result_tree.xview_moveto(0)
+        self.status_var.set(f"已勾选「{name}」，点击“确定修复”后才会改动文件。")
 
     def toggle(self, event):
         if self.busy or self.preview_applied:
             return
         iid = self.result_tree.identify_row(event.y)
+        if iid.startswith("partial:") and self.result_tree.identify_column(event.x) == "#1":
+            self.result_tree.selection_set(iid)
+            self.complete_partial(accept_suggestion=True)
+            return "break"
         if iid.startswith("fix:") and self.result_tree.identify_column(event.x) == "#1":
             item = self.items[int(iid.split(":")[1])]
             item.selected = not item.selected
@@ -808,6 +872,9 @@ class RepairApp:
         if self.busy or self.preview_applied:
             return "break"
         for iid in self.result_tree.selection():
+            if iid.startswith("partial:"):
+                self.complete_partial(accept_suggestion=True)
+                return "break"
             if iid.startswith("fix:"):
                 item = self.items[int(iid.split(":")[1])]
                 item.selected = not item.selected
@@ -826,7 +893,14 @@ class RepairApp:
         for item in self.items:
             if item.kind == "content":
                 item.new_path = names.get(item.path, item.path)
-        self._render_results()
+        # Checking an item should keep the user's scroll position and column widths.
+        for index, item in enumerate(self.items):
+            iid = f"fix:{index}"
+            if self.result_tree.exists(iid):
+                self.result_tree.set(iid, "select", "☑" if item.selected else "☐")
+                self.result_tree.set(iid, "new", Path(item.new_path).name)
+                self.result_tree.set(iid, "pair", item.pair)
+        self._refresh_actions()
 
     def edit_name(self, event):
         if self.busy or self.preview_applied:
@@ -849,6 +923,7 @@ class RepairApp:
         item.new_path = str(Path(item.path).with_name(name))
         item.pair = "手动编辑"
         self._refresh_content_destinations()
+        self._render_results()
 
     def apply(self):
         if self.compact_mode:
@@ -856,7 +931,14 @@ class RepairApp:
         selected = [item for item in self.items if item.selected]
         if self.busy or self.preview_applied or not selected:
             return
-        if not messagebox.askyesno("确认修复", f"执行已勾选的 {len(selected)} 项修复？\n文件原地改名；文本将覆盖原文件，原件先移入回收站。", parent=self.root):
+        inferred = [Path(item.new_path).name for item in selected if item.pair == "人工确认"]
+        prompt = f"执行已勾选的 {len(selected)} 项修复？"
+        if inferred:
+            prompt += f"\n其中 {len(inferred)} 个名称来自 Word 首行推测，请核对：\n" + "\n".join(inferred[:6])
+            if len(inferred) > 6:
+                prompt += f"\n另有 {len(inferred) - 6} 项，请在预览中核对。"
+        prompt += "\n文件原地改名；文本将覆盖原文件，原件先移入回收站。"
+        if not messagebox.askyesno("确认修复", prompt, parent=self.root):
             return
         ok, bad, errors = self.apply_items(selected)
         self.preview_applied = True

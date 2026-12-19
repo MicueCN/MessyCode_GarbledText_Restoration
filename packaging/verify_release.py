@@ -19,8 +19,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "乱码修复工具"
-VERSION = "1.7.2"
-FIXED_VERSION = (1, 7, 2, 0)
+VERSION = "1.7.3"
+FIXED_VERSION = (1, 7, 3, 0)
 
 
 def require(condition, message):

@@ -379,11 +379,68 @@ class ScanWorkflowTests(unittest.TestCase):
         self.assertEqual(self.app.result_tree.set("fix:0", "select"), "☑")
         self.apply.assert_not_called()
 
+    def test_partial_only_review_cancel_then_accept(self):
+        from repair_engine import PartialName
+        source = self.directory / "ϰ��1 �ο���.doc"
+        source.write_bytes(b"unchanged")
+        partial = PartialName(str(source), "习", "习题1 参考答案.doc", "据 Word 首行推测", from_heading=True)
+        self.app.show_scan(SimpleNamespace(root=self.directory, recursive=False, files=[source],
+                                           fixable=[], partial=[partial], unrecognized=[]))
+        self.assertEqual(self.app.apply_button.cget("state"), "normal")
+        self.assertEqual(self.app.apply_button.cget("text"), "核对名称")
+        with patch("repair_app.simpledialog.askstring", return_value=None):
+            self.app.apply_button.invoke()
+        self.assertFalse(self.app.items)
+        self.assertEqual(self.app.result_tree.selection(), ("partial:0",))
+        with patch.object(self.app.result_tree, "identify_row", return_value="partial:0"), \
+             patch.object(self.app.result_tree, "identify_column", return_value="#1"):
+            self.app.toggle(SimpleNamespace(x=3, y=40))
+        self.assertEqual(self.app.apply_button.cget("text"), "确定修复")
+        self.assertEqual(self.app.result_tree.set("fix:0", "select"), "☑")
+        self.assertEqual(self.app.result_tree.set("fix:0", "new"), partial.suggested_name)
+        with patch("repair_app.messagebox.askyesno", return_value=False) as confirm:
+            self.app.apply_button.invoke()
+        self.assertIn(partial.suggested_name, confirm.call_args.args[1])
+        self.apply.assert_not_called()
+        self.assertEqual(source.read_bytes(), b"unchanged")
+
+    def test_partial_placeholder_opens_editor_without_scheduling_a_rename(self):
+        _, content = self.partial_preview()
+        with patch.object(self.app.result_tree, "identify_row", return_value="partial:0"), \
+             patch.object(self.app.result_tree, "identify_column", return_value="#1"), \
+             patch("repair_app.simpledialog.askstring", return_value=None) as edit:
+            self.app.toggle(SimpleNamespace(x=2, y=4))
+        edit.assert_called_once()
+        self.assertEqual(self.app.items, [content])
+        self.assertIn("partial:0", self.app.result_tree.get_children())
+
+    def test_long_results_can_scroll_to_last_column_and_row(self):
+        self.partial_preview()
+        reason = "说明很长" * 50
+        self.app.scanner.unrecognized = [(str(self.directory / f"{i}.doc"), reason) for i in range(45)]
+        self.app._refresh_result_counts()
+        root = self.app.root
+        root.deiconify()
+        root.update()
+        tree = self.app.result_tree
+        self.assertTrue(self.app.result_xscroll.winfo_ismapped())
+        self.assertTrue(self.app.result_yscroll.winfo_ismapped())
+        self.assertGreaterEqual(tree.column("reason", "width"), self.app._result_font.measure(reason))
+        self.assertLess(tree.xview()[1], 1)
+        self.assertLess(tree.yview()[1], 1)
+        tree.xview_moveto(1)
+        tree.yview_moveto(1)
+        root.update_idletasks()
+        self.assertGreater(tree.xview()[0], 0)
+        self.assertTrue(tree.bbox("bad:44", "reason"))
+        self.assertEqual(tree.xview()[1], 1)
+        self.assertEqual(tree.yview()[1], 1)
+
     def test_readonly_rows_ignore_mouse_and_keyboard_repair_selection(self):
         _, content = self.partial_preview()
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         event = SimpleNamespace(x=4, y=1)
-        for iid in ("partial:0", "bad:0"):
+        for iid in ("bad:0",):
             with self.subTest(row=iid):
                 self.app.result_tree.selection_set(iid)
                 self.app.toggle_selected(None)
