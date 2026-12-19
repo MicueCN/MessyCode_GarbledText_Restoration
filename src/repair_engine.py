@@ -2,7 +2,8 @@
 
 A replacement character (U+FFFD) means original bytes were lost.  Such names
 are never guessed from a vocabulary: restoration requires an exact forward
-match to one unique original name found in real, bounded metadata.  A binary
+match to a unique candidate from bounded metadata. Word headings only
+provide suggestions for manual confirmation, never automatic renames. A binary
 container may be read for that evidence, but this module never writes files.
 Metadata references and file associations are not rewritten.  Unusual names,
 mixed encodings, and ambiguous conversions are deliberately left for review.
@@ -198,6 +199,64 @@ def _valid_basename(name: str) -> bool:
     return bool(name) and name not in {".", ".."} and not _bad_unicode(name) and not any(c in '<>:"/\\|?*' for c in name) and not name.endswith((" ", "."))
 
 
+def _word_heading(path: Path) -> str:
+    """Read only the first paragraph of a contiguous Unicode Word 97+ text run."""
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(65536)
+    except OSError:
+        return ""
+    if not data.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
+        return ""
+    shift = int.from_bytes(data[30:32], "little")
+    if shift not in (9, 12):
+        return ""
+    sector = 1 << shift
+    # WordDocument starts on a compound-file sector boundary. Its FIB gives
+    # a stream-relative text offset. Restrict this fast path to simple layouts.
+    for base in range(sector, len(data) - 32, sector):
+        if data[base:base + 2] != b"\xec\xa5":
+            continue
+        flags = int.from_bytes(data[base + 10:base + 12], "little")
+        if flags & 0x8100:  # encrypted or obfuscated
+            return ""
+        start = int.from_bytes(data[base + 24:base + 28], "little")
+        end = int.from_bytes(data[base + 28:base + 32], "little")
+        if start < 32 or start >= end:
+            return ""
+        chunk = data[base + start:base + min(end, start + 512)]
+        line, sep, _ = chunk.decode("utf-16-le", "replace").lstrip(" \t\r\n").partition("\r")
+        return line.strip() if sep else ""
+    return ""
+
+
+def _word_name(path: Path, stem: str) -> Optional[str]:
+    """Use the document's own heading, preserving the filename's ASCII spacing."""
+    if not any(ord(c) > 127 and c != "\ufffd" for c in stem):
+        return None
+    heading = _word_heading(path)
+    if not 2 <= len(heading) <= 120 or not _valid_basename(heading) or chinese_count(heading) < 2:
+        return None
+    # Try the literal heading first. If only spacing around numbers differs,
+    # preserve the exact spaces still visible in the damaged filename.
+    candidate = heading
+    if re.findall(r" *[0-9]+ *", stem) != re.findall(r" *[0-9]+ *", heading):
+        parts = re.split(r"( *[0-9]+ *)", stem)
+        words = re.split(r"( *[0-9]+ *)", heading)
+        if len(parts) != len(words):
+            return None
+        for i in range(1, len(parts), 2):
+            if parts[i].strip() != words[i].strip():
+                return None
+            words[i] = parts[i]
+        candidate = "".join(words)
+    try:
+        damaged = candidate.encode("gbk").decode("utf-8", "replace")
+    except UnicodeError:
+        return None
+    return candidate if damaged == stem and _valid_basename(candidate) else None
+
+
 def _cancelled(cancel) -> bool:
     return bool(cancel and (cancel.is_set() if hasattr(cancel, "is_set") else cancel()))
 
@@ -226,6 +285,7 @@ class PartialName:
     prefix: str
     suggested_name: str
     reason: str
+    from_heading: bool = False
 
 
 def _decode_text(data: bytes) -> tuple[Optional[str], str, str]:
@@ -467,6 +527,21 @@ class Scanner:
             source_key = os.path.normcase(str(path))
             destination = path
             if self.scan_names:
+                stem, suffix = split_filename(path.name)
+                if suffix.lower() == ".doc" and "\ufffd" in stem:
+                    if path.name.startswith("~$"):
+                        continue
+                    heading = _word_name(path, stem)
+                    if heading:
+                        # A matching loss pattern cannot prove the original name.
+                        # Binary Word files have no text conversion to schedule.
+                        self.partial.append(PartialName(
+                            str(path), recover_name_prefix(stem), heading + suffix,
+                            "据 Word 首行推测，原名不确定，请核对", from_heading=True,
+                        ))
+                        if progress:
+                            progress(index, total, str(path))
+                        continue
                 new_name, pair, reason = self._name(path)
                 if new_name:
                     proposal = path.with_name(new_name)

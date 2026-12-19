@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "乱码修复工具"
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 APP_ID = "MojibakeRepair"
 
 

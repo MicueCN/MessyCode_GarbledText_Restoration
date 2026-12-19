@@ -44,6 +44,35 @@ class RepairEngineTests(unittest.TestCase):
                 self.assertEqual(rows[0].kind, "name")
                 self.assertEqual(Path(rows[0].new_path).name, original + ".txt")
 
+    def test_word_heading_requires_matching_damage_and_preserves_number_spacing(self):
+        def document(title):
+            header = bytearray(512)
+            header[:8] = bytes.fromhex("D0CF11E0A1B11AE1")
+            header[30] = 9
+            fib = bytearray(2048)
+            fib[:4] = bytes.fromhex("ECA5C100")
+            body = (title + "\r选择题\r").encode("utf-16-le")
+            fib[24:28] = len(fib).to_bytes(4, "little")
+            fib[28:32] = (len(fib) + len(body)).to_bytes(4, "little")
+            return header + fib + body
+
+        damaged = "ϰ��10 �ο���.doc"
+        source = self.put(damaged, document("习题10参考答案"))
+        self.put("~$" + damaged, document("习题10参考答案"))
+        before = self.snapshot()
+        scan = self.scan()
+        self.assertFalse(scan.fixable)
+        self.assertEqual([i.suggested_name for i in scan.partial], ["习题10 参考答案.doc"])
+        self.assertIn("Word 首行", scan.partial[0].reason)
+        self.assertIn("推测", scan.partial[0].reason)
+        self.assertEqual(self.snapshot(), before)
+        for title in ("习题1参考答案", "自测10参考答案", "习题10参考材料"):
+            with self.subTest(title=title):
+                source.write_bytes(document(title))
+                result = Scanner(source, full=False).scan()
+                self.assertFalse(result.fixable)
+                self.assertFalse(any(i.from_heading for i in result.partial))
+
     def test_replacement_characters_never_get_wordlist_guesses(self):
         damaged = "实习报告".encode("gbk").decode("utf-8", "replace")
         self.put(damaged + ".txt", "空间数据综合处理方法-投影，裁切，拼接，提取".encode("gbk"))

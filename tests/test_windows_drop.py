@@ -248,7 +248,7 @@ class ScanWorkflowTests(unittest.TestCase):
         self.assertEqual(len(self.app.scanner.files), 1)
         self.assertEqual(len(self.app.items), 1)
         self.assertEqual(self.app.items[0].kind, "content")
-        self.assertEqual(len(self.app.fix_tree.get_children()), 1)
+        self.assertEqual(self.app.result_tree.get_children(), ("fix:0",))
         self.assertEqual(str(self.app.apply_button.cget("state")), "normal")
         self.assertIn("预览未修改文件", self.app.status_var.get())
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
@@ -294,7 +294,7 @@ class ScanWorkflowTests(unittest.TestCase):
             self.wait_finished()
         self.assertIsNone(self.app.scanner)
         self.assertEqual(self.app.items, [])
-        self.assertEqual(self.app.fix_tree.get_children(), ())
+        self.assertEqual(self.app.result_tree.get_children(), ())
         self.assertEqual(str(self.app.scan_button.cget("state")), "normal")
         self.assertEqual(str(self.app.cancel_button.cget("state")), "disabled")
         self.assertEqual(str(self.app.apply_button.cget("state")), "disabled")
@@ -317,17 +317,13 @@ class ScanWorkflowTests(unittest.TestCase):
         self.app.show_scan(scanner)
         return source, content
 
-    def test_three_tabs_are_independent_and_partial_names_are_not_applied(self):
+    def test_mixed_results_keep_partial_names_and_unrecognized_rows_out_of_apply(self):
         source, content = self.partial_preview()
-        self.assertEqual(len(self.app.notebook.tabs()), 3)
-        self.assertEqual(self.app.notebook.tab(0, "text"), "可修复 (1)")
-        self.assertEqual(self.app.notebook.tab(1, "text"), "部分可恢复 (1)")
-        self.assertEqual(self.app.notebook.tab(2, "text"), "无法识别 (1)")
-        self.assertEqual(len(self.app.fix_tree.get_children()), 1)
-        self.assertEqual(len(self.app.partial_tree.get_children()), 1)
-        self.assertEqual(len(self.app.bad_tree.get_children()), 1)
-        self.assertNotIn("select", self.app.partial_tree["columns"])
-        self.assertNotIn("select", self.app.bad_tree["columns"])
+        self.assertEqual(self.app._result_counts(), (1, 1, 1))
+        self.assertEqual(self.app.result_filters, [True, True, True])
+        self.assertEqual(self.app.result_tree.get_children(), ("fix:0", "partial:0", "bad:0"))
+        self.assertNotIn(self.app.result_tree.set("partial:0", "select"), ("☑", "☐"))
+        self.assertNotIn(self.app.result_tree.set("bad:0", "select"), ("☑", "☐"))
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         self.apply.return_value = (1, 0, [])
         with patch("repair_app.messagebox.askyesno", return_value=True):
@@ -336,6 +332,148 @@ class ScanWorkflowTests(unittest.TestCase):
         self.assertTrue(all(item.kind != "name" for item in self.apply.call_args.args[0]))
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
         self.assertTrue(source.exists())
+
+    def test_result_filters_toggle_independently_and_preserve_repair_selection(self):
+        _, content = self.partial_preview()
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        self.app.filter_buttons[1].invoke()
+        self.assertEqual(self.app.result_filters, [True, False, True])
+        self.assertEqual(self.app.result_tree.get_children(), ("fix:0", "bad:0"))
+        self.app.filter_buttons[2].invoke()
+        self.assertEqual(self.app.result_filters, [True, False, False])
+        self.assertEqual(self.app.result_tree.get_children(), ("fix:0",))
+        self.app.filter_buttons[2].invoke()
+        self.assertEqual(self.app.result_filters, [True, False, True])
+        self.assertEqual(self.app.result_tree.get_children(), ("fix:0", "bad:0"))
+        self.app.filter_buttons[0].invoke()
+        self.app.filter_buttons[2].invoke()
+        self.assertEqual(self.app.result_filters, [False, False, False])
+        self.assertEqual(self.app.result_tree.get_children(), ())
+        self.assertIn("未选择", self.app.result_empty.title_label.cget("text"))
+        self.assertIn("分类", self.app.result_empty.description_label.cget("text"))
+        self.assertEqual(self.app._result_counts(), (1, 1, 1))
+        self.assertTrue(content.selected)
+        self.assertEqual(self.app.apply_button.cget("state"), "normal")
+        self.app.filter_buttons[0].invoke()
+        self.assertEqual(self.app.result_tree.get_children(), ("fix:0",))
+        self.assertEqual(self.app.result_tree.set("fix:0", "select"), "☑")
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
+        self.apply.assert_not_called()
+
+    def test_bulk_selection_includes_repair_items_hidden_by_filters(self):
+        _, content = self.partial_preview()
+        self.app.filter_buttons[0].invoke()
+        self.assertNotIn("fix:0", self.app.result_tree.get_children())
+        self.app.select_all(False)
+        self.assertFalse(content.selected)
+        self.assertEqual(self.app.apply_button.cget("state"), "disabled")
+        self.app.filter_buttons[0].invoke()
+        self.assertEqual(self.app.result_tree.set("fix:0", "select"), "☐")
+        self.app.filter_buttons[0].invoke()
+        self.app.select_all(True)
+        self.assertTrue(content.selected)
+        self.assertEqual(self.app.apply_button.cget("state"), "normal")
+        self.assertEqual(self.app._result_counts(), (1, 1, 1))
+        self.assertNotIn("fix:0", self.app.result_tree.get_children())
+        self.app.filter_buttons[0].invoke()
+        self.assertEqual(self.app.result_tree.set("fix:0", "select"), "☑")
+        self.apply.assert_not_called()
+
+    def test_readonly_rows_ignore_mouse_and_keyboard_repair_selection(self):
+        _, content = self.partial_preview()
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        event = SimpleNamespace(x=4, y=1)
+        for iid in ("partial:0", "bad:0"):
+            with self.subTest(row=iid):
+                self.app.result_tree.selection_set(iid)
+                self.app.toggle_selected(None)
+                with patch.object(self.app.result_tree, "identify_row", return_value=iid), \
+                     patch.object(self.app.result_tree, "identify_column", return_value="#1"):
+                    self.app.toggle(event)
+                self.assertTrue(content.selected)
+                self.assertEqual(self.app.items, [content])
+                self.assertNotIn(self.app.result_tree.set(iid, "select"), ("☑", "☐"))
+        with patch.object(self.app.result_tree, "identify_row", return_value="bad:0"), \
+             patch.object(self.app.result_tree, "identify_column", return_value="#4"), \
+             patch("repair_app.simpledialog.askstring") as edit:
+            self.app.edit_name(event)
+        edit.assert_not_called()
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
+        self.apply.assert_not_called()
+
+    def test_checkbox_click_preserves_default_tree_row_selection_after_redraw(self):
+        _, content = self.partial_preview()
+        tree = self.app.result_tree
+        # Layout a transparent test window so real Treeview hit testing and
+        # class bindings run, without sending any desktop mouse input.
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.update()
+        bounds = tree.bbox("fix:0", "select")
+        self.assertTrue(bounds, "repair checkbox must remain visible in the result table")
+        left, top, width, height = bounds
+        x, y = left + width // 2, top + height // 2
+        tree.event_generate("<ButtonPress-1>", x=x, y=y, time=1000)
+        tree.event_generate("<ButtonRelease-1>", x=x, y=y, time=1010)
+        self.root.update()
+        self.assertFalse(content.selected)
+        self.assertEqual(tree.selection(), ("fix:0",))
+        self.assertEqual(tree.set("fix:0", "select"), "☐")
+
+        left, top, width, height = tree.bbox("bad:0", "old")
+        x, y = left + width // 2, top + height // 2
+        tree.event_generate("<ButtonPress-1>", x=x, y=y, time=2000)
+        tree.event_generate("<ButtonRelease-1>", x=x, y=y, time=2010)
+        self.root.update()
+        self.root.withdraw()
+        self.assertEqual(tree.selection(), ("bad:0",))
+        self.assertFalse(content.selected)
+        self.apply.assert_not_called()
+
+    def test_completion_prompt_reveals_partial_filter_without_hiding_other_categories(self):
+        self.partial_preview()
+        self.app.filter_buttons[1].invoke()
+        self.app.result_tree.selection_set("bad:0")
+        with patch("repair_app.simpledialog.askstring") as complete:
+            self.app.complete_partial()
+        complete.assert_not_called()
+        self.assertEqual(self.app.result_filters, [True, True, True])
+        self.assertIn("partial:0", self.app.result_tree.get_children())
+        self.assertIn("请先选择", self.app.status_var.get())
+
+    def test_completing_partial_names_out_of_order_preserves_remaining_row_ids(self):
+        from repair_engine import PartialName
+
+        source, content = self.partial_preview()
+        second = self.directory / "另一����.txt"
+        second.write_text("正常内容", encoding="utf-8")
+        self.app.partial_items.append(PartialName(str(second), "另一", "另一[乱码部分].txt", "缺失部分需要手动补全"))
+        self.app._refresh_result_counts()
+        self.assertEqual(self.app._result_counts(), (1, 2, 1))
+        before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
+        self.app.filter_buttons[0].invoke()
+        self.app.filter_buttons[2].invoke()
+        self.app.result_tree.selection_set("partial:1")
+        with patch("repair_app.simpledialog.askstring", return_value="另一资料.txt"):
+            self.app.complete_partial()
+        self.assertEqual(self.app.result_filters, [True, True, False])
+        self.assertEqual(self.app._completed_partial_ids, {1})
+        self.assertEqual(self.app._result_counts(), (2, 1, 1))
+        self.assertIn("partial:0", self.app.result_tree.get_children())
+        self.assertNotIn("partial:1", self.app.result_tree.get_children())
+        self.assertEqual(self.app.result_tree.selection(), ("fix:1",))
+        self.assertEqual(self.app.items[1].path, str(second))
+        self.app.result_tree.selection_set("partial:0")
+        with patch("repair_app.simpledialog.askstring", return_value="实习资料.txt"):
+            self.app.complete_partial()
+        self.assertEqual(self.app._completed_partial_ids, {0, 1})
+        self.assertEqual(self.app._result_counts(), (3, 0, 1))
+        self.assertEqual(self.app.items[2].path, str(source))
+        self.assertEqual(content.new_path, str(source.with_name("实习资料.txt")))
+        self.assertEqual(self.app.result_tree.selection(), ("fix:2",))
+        self.assertEqual(self.app.complete_button.cget("state"), "disabled")
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
+        self.apply.assert_not_called()
 
     def test_deselect_all_disables_apply_and_select_all_restores_it(self):
         _, content = self.partial_preview()
@@ -364,7 +502,7 @@ class ScanWorkflowTests(unittest.TestCase):
             self.assertEqual(str(self.app.apply_button.cget("state")), "disabled")
             self.app.select_all(False)
             self.app.select_all(True)
-            self.app.fix_tree.selection_set("0")
+            self.app.result_tree.selection_set("fix:0")
             self.app.toggle_selected(None)
             self.assertEqual(str(self.app.apply_button.cget("state")), "disabled")
             self.app.apply()
@@ -379,7 +517,7 @@ class ScanWorkflowTests(unittest.TestCase):
                 self.partial_preview()
                 self.assertTrue(self.app.items)
                 self.assertTrue(self.app.partial_items)
-                self.assertTrue(self.app.bad_tree.get_children())
+                self.assertIn("bad:0", self.app.result_tree.get_children())
                 self.assertEqual(str(self.app.apply_button.cget("state")), "normal")
                 before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
 
@@ -388,8 +526,8 @@ class ScanWorkflowTests(unittest.TestCase):
                 self.assertIsNone(self.app.scanner)
                 self.assertEqual(self.app.items, [])
                 self.assertEqual(self.app.partial_items, [])
-                for tree in (self.app.fix_tree, self.app.partial_tree, self.app.bad_tree):
-                    self.assertEqual(tree.get_children(), ())
+                self.assertEqual(self.app.result_tree.get_children(), ())
+                self.assertEqual(self.app._result_counts(), (0, 0, 0))
                 self.assertEqual(str(self.app.apply_button.cget("state")), "disabled")
                 self.assertEqual(str(self.app.complete_button.cget("state")), "disabled")
                 self.app.apply()
@@ -400,13 +538,14 @@ class ScanWorkflowTests(unittest.TestCase):
         source, content = self.partial_preview()
         original_output = content.new_path
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
-        self.app.partial_tree.selection_set("0")
+        self.app.result_tree.selection_set("partial:0")
         with patch("repair_app.simpledialog.askstring", return_value="实习[乱码部分].txt"), \
              patch("repair_app.messagebox.showerror") as show_error:
             self.app.complete_partial()
         show_error.assert_called_once()
         self.assertEqual(self.app.items, [content])
-        self.assertEqual(self.app.partial_tree.get_children(), ("0",))
+        self.assertIn("partial:0", self.app.result_tree.get_children())
+        self.assertEqual(self.app._result_counts(), (1, 1, 1))
         self.assertEqual(content.new_path, original_output)
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
         self.apply.assert_not_called()
@@ -414,7 +553,7 @@ class ScanWorkflowTests(unittest.TestCase):
     def test_valid_manual_completion_updates_preview_and_content_output_only(self):
         source, content = self.partial_preview()
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
-        self.app.partial_tree.selection_set("0")
+        self.app.result_tree.selection_set("partial:0")
         with patch("repair_app.simpledialog.askstring", return_value="实习资料.txt"):
             self.app.complete_partial()
         self.assertEqual(len(self.app.items), 2)
@@ -424,9 +563,10 @@ class ScanWorkflowTests(unittest.TestCase):
         self.assertEqual(Path(rename.new_path).name, "实习资料.txt")
         self.assertTrue(rename.selected)
         self.assertEqual(Path(content.new_path).name, "实习资料.txt")
-        self.assertEqual(self.app.fix_tree.set("0", "new"), "实习资料.txt")
-        self.assertEqual(self.app.partial_tree.get_children(), ())
-        self.assertEqual(self.app.notebook.tab(1, "text"), "部分可恢复 (0)")
+        self.assertEqual(self.app.result_tree.set("fix:0", "new"), "实习资料.txt")
+        self.assertNotIn("partial:0", self.app.result_tree.get_children())
+        self.assertEqual(self.app._result_counts(), (2, 0, 1))
+        self.assertEqual(self.app.result_tree.selection(), ("fix:1",))
         self.assertEqual(str(self.app.complete_button.cget("state")), "disabled")
         self.assertEqual(str(self.app.apply_button.cget("state")), "normal")
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.directory.iterdir()})
@@ -434,28 +574,28 @@ class ScanWorkflowTests(unittest.TestCase):
 
     def test_editing_completed_name_keeps_content_on_same_destination(self):
         source, content = self.partial_preview()
-        self.app.partial_tree.selection_set("0")
+        self.app.result_tree.selection_set("partial:0")
         with patch("repair_app.simpledialog.askstring", return_value="实习资料.txt"):
             self.app.complete_partial()
         event = SimpleNamespace(x=4, y=1)
-        with patch.object(self.app.fix_tree, "identify_row", return_value="1"), \
-             patch.object(self.app.fix_tree, "identify_column", return_value="#4"), \
+        with patch.object(self.app.result_tree, "identify_row", return_value="fix:1"), \
+             patch.object(self.app.result_tree, "identify_column", return_value="#4"), \
              patch("repair_app.simpledialog.askstring", return_value="实习内容.txt"):
             self.app.edit_name(event)
         self.assertEqual(content.new_path, str(source.with_name("实习内容.txt")))
-        self.assertEqual(self.app.fix_tree.set("0", "new"), "实习内容.txt")
+        self.assertEqual(self.app.result_tree.set("fix:0", "new"), "实习内容.txt")
         self.assertTrue(source.exists())
         self.apply.assert_not_called()
 
     def test_unchecked_rename_previews_content_at_original_path(self):
         source, content = self.partial_preview()
-        self.app.partial_tree.selection_set("0")
+        self.app.result_tree.selection_set("partial:0")
         with patch("repair_app.simpledialog.askstring", return_value="实习资料.txt"):
             self.app.complete_partial()
-        self.app.fix_tree.selection_set("1")
+        self.app.result_tree.selection_set("fix:1")
         self.app.toggle_selected(None)
         self.assertEqual(content.new_path, str(source))
-        self.assertEqual(self.app.fix_tree.set("0", "new"), source.name)
+        self.assertEqual(self.app.result_tree.set("fix:0", "new"), source.name)
         self.assertTrue(content.selected)
         self.app.toggle_selected(None)
         self.assertEqual(Path(content.new_path).name, "实习资料.txt")
@@ -464,7 +604,7 @@ class ScanWorkflowTests(unittest.TestCase):
         self.partial_preview()
         self.assertTrue(self.app.items)
         self.assertTrue(self.app.partial_items)
-        self.assertTrue(self.app.bad_tree.get_children())
+        self.assertIn("bad:0", self.app.result_tree.get_children())
         selected = self.directory / "内容.txt"
         before = {p.name: p.read_bytes() for p in self.directory.iterdir()}
         self.app.folder_dropped((str(selected),))
@@ -472,8 +612,8 @@ class ScanWorkflowTests(unittest.TestCase):
         self.assertIsNone(self.app.scanner)
         self.assertEqual(self.app.items, [])
         self.assertEqual(self.app.partial_items, [])
-        for tree in (self.app.fix_tree, self.app.partial_tree, self.app.bad_tree):
-            self.assertEqual(tree.get_children(), ())
+        self.assertEqual(self.app.result_tree.get_children(), ())
+        self.assertEqual(self.app._result_counts(), (0, 0, 0))
         self.assertEqual(str(self.app.apply_button.cget("state")), "disabled")
         self.assertEqual(str(self.app.complete_button.cget("state")), "disabled")
         self.app.apply()

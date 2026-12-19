@@ -1,7 +1,7 @@
 """Small, dependency-free Fluent-style surfaces for the Tk desktop UI."""
 
 import tkinter as tk
-from tkinter import font as tkfont
+from tkinter import font as tkfont, ttk
 
 from display_support import ui_scale
 
@@ -9,6 +9,14 @@ from display_support import ui_scale
 BACKGROUND = "#F5F7FB"
 TEXT = "#26354D"
 PRIMARY = "#3978F6"
+
+
+def _parent_background(parent):
+    try:
+        return parent.cget("background")
+    except tk.TclError:
+        style = ttk.Style(parent)
+        return style.lookup(parent.cget("style") or parent.winfo_class(), "background") or BACKGROUND
 
 
 def _rounded_points(left, top, right, bottom, radius):
@@ -27,26 +35,157 @@ def _rounded_points(left, top, right, bottom, radius):
 class RoundedCard(tk.Canvas):
     """A resizable rounded card whose normal Tk content lives in ``body``."""
 
-    def __init__(self, parent, **options):
+    def __init__(self, parent, radius=16, inset=12, fill="#FFFFFF", border="#E3E8F1", **options):
         self._scale = ui_scale(parent)
-        options.setdefault("background", BACKGROUND)
+        self._radius = radius
+        self._inset = inset
+        options.setdefault("background", _parent_background(parent))
         options.setdefault("highlightthickness", 0)
         options.setdefault("borderwidth", 0)
         super().__init__(parent, **options)
-        self.body = tk.Frame(self, background="#FFFFFF", borderwidth=0)
+        self.body = tk.Frame(self, background=fill, borderwidth=0)
+        self._shadow = self.create_polygon(
+            0, 0, 1, 0, 1, 1, fill="#EAF0F7", outline="", smooth=True, splinesteps=24,
+        )
         self._outline = self.create_polygon(
-            0, 0, 1, 0, 1, 1, fill="#FFFFFF", outline="#E3E8F1", width=self._scale,
+            0, 0, 1, 0, 1, 1, fill=fill, outline=border, width=self._scale,
             smooth=True, splinesteps=24,
         )
-        inset = 8 * self._scale
-        self._content = self.create_window(inset, inset, anchor="nw", window=self.body)
+        self._content = self.create_window(inset * self._scale, inset * self._scale, anchor="nw", window=self.body)
         self.bind("<Configure>", self._resize, add="+")
 
     def _resize(self, event):
         scale = self._scale
         width, height = max(event.width, 18 * scale), max(event.height, 18 * scale)
-        self.coords(self._outline, *_rounded_points(scale, scale, width - scale, height - scale, 12 * scale))
-        self.itemconfigure(self._content, width=max(1, width - 16 * scale), height=max(1, height - 16 * scale))
+        self.coords(self._shadow, *_rounded_points(scale, 3 * scale, width - scale, height - scale, self._radius * scale))
+        self.coords(self._outline, *_rounded_points(scale, scale, width - scale, height - 3 * scale, self._radius * scale))
+        self.itemconfigure(self._content, width=max(1, width - 2 * self._inset * scale),
+                           height=max(1, height - 2 * self._inset * scale))
+
+
+class ResultFilter(tk.Canvas):
+    """An independent result filter with a persistent selected appearance."""
+
+    def __init__(self, parent, text, color, tint, symbol, command, width=None):
+        self._scale = ui_scale(parent)
+        self._text = text
+        self._color = color
+        self._tint = tint
+        self._symbol = symbol
+        self._command = command
+        self._selected = True
+        self._count = 0
+        self._hovered = False
+        self._focused = False
+        self._pressed = False
+        self._keyboard_down = False
+        self._title_font = tkfont.Font(root=parent, family="Microsoft YaHei UI", size=9)
+        self._count_font = tkfont.Font(root=parent, family="Segoe UI", size=20, weight="bold")
+        self._unit_font = tkfont.Font(root=parent, family="Microsoft YaHei UI", size=8)
+        super().__init__(parent, width=round(160 * self._scale) if width is None else width,
+                         height=round(80 * self._scale), background=_parent_background(parent),
+                         borderwidth=0, highlightthickness=0, takefocus=True, cursor="hand2")
+        self.bind("<Configure>", self._draw)
+        self.bind("<Enter>", lambda event: self._interaction(hovered=True))
+        self.bind("<Leave>", lambda event: self._interaction(hovered=False))
+        self.bind("<FocusIn>", lambda event: self._interaction(focused=True))
+        self.bind("<FocusOut>", self._focus_out)
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<ButtonRelease-1>", self._release)
+        for key in ("space", "Return"):
+            self.bind(f"<KeyPress-{key}>", self._key_press)
+            self.bind(f"<KeyRelease-{key}>", self._key_release)
+        self.after_idle(self._draw)
+
+    def set_state(self, selected=None, count=None):
+        if selected is not None:
+            self._selected = bool(selected)
+        if count is not None:
+            self._count = count
+        self._draw()
+
+    def invoke(self):
+        if self._command:
+            return self._command()
+
+    def _interaction(self, hovered=None, focused=None):
+        if hovered is not None:
+            self._hovered = hovered
+        if focused is not None:
+            self._focused = focused
+        self._draw()
+
+    def _focus_out(self, event):
+        self._focused = self._pressed = self._keyboard_down = False
+        self._draw()
+
+    def _press(self, event):
+        self.focus_set()
+        self._pressed = True
+        self._draw()
+
+    def _release(self, event):
+        pressed = self._pressed
+        self._pressed = False
+        self._draw()
+        if pressed and 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+            self.invoke()
+
+    def _key_press(self, event):
+        self._keyboard_down = self._pressed = True
+        self._draw()
+        return "break"
+
+    def _key_release(self, event):
+        pressed = self._keyboard_down
+        self._keyboard_down = self._pressed = False
+        self._draw()
+        if pressed:
+            self.invoke()
+        return "break"
+
+    def _draw(self, event=None):
+        if not self.winfo_exists():
+            return
+        self.delete("all")
+        scale = self._scale
+        width = self.winfo_width()
+        if width <= 1:
+            width = int(float(self.cget("width")))
+        width /= scale
+        height = max(self.winfo_height() / scale, 80)
+        selected = self._selected
+        color = self._color if selected else "#8C98AB"
+        fill = self._tint if selected else "#FFFFFF"
+        border = self._color if selected or self._focused else "#CDD7E6" if self._hovered else "#E2E8F0"
+        self.create_polygon(*_rounded_points(1, 1, width - 1, height - 1, 12),
+                            fill=fill, outline=border, smooth=True, splinesteps=24,
+                            width=(1.6 if self._focused or self._pressed else 1) * scale)
+        icon_x = 27
+        self.create_oval(icon_x - 14, 26, icon_x + 14, 54, fill="", outline=color, width=2 * scale)
+        if self._symbol == "✓":
+            self.create_line(icon_x - 7, 40, icon_x - 2, 45, icon_x + 8, 35,
+                             fill=color, width=2 * scale, capstyle="round", joinstyle="round")
+        elif self._symbol == "!":
+            self.create_line(icon_x, 32, icon_x, 42, fill=color, width=2.2 * scale, capstyle="round")
+            self.create_oval(icon_x - 1, 46, icon_x + 1, 48, fill=color, outline="")
+        else:
+            self.create_line(icon_x - 5, 35, icon_x + 5, 45, fill=color, width=2 * scale, capstyle="round")
+            self.create_line(icon_x - 5, 45, icon_x + 5, 35, fill=color, width=2 * scale, capstyle="round")
+        self.create_text(51, 23, text=self._text, anchor="w", font=self._title_font,
+                         fill=TEXT if selected else "#8995A8")
+        count = str(self._count)
+        self.create_text(51, 51, text=count, anchor="w", font=self._count_font,
+                         fill="#26354D" if selected else "#96A2B4")
+        self.create_text(57 + self._count_font.measure(count) / scale, 55,
+                         text="项", anchor="w", font=self._unit_font, fill=color)
+        if selected:
+            self.create_oval(width - 18, 10, width - 8, 20, fill=self._color, outline="")
+            self.create_line(width - 16, 15, width - 13.5, 17.5, width - 10, 13,
+                             fill="#FFFFFF", width=1.1 * scale, capstyle="round", joinstyle="round")
+        elif self._hovered or self._focused:
+            self.create_oval(width - 18, 10, width - 8, 20, fill="", outline="#B9C6D9", width=scale)
+        self.scale("all", 0, 0, scale, scale)
 
 
 class DropZone(tk.Canvas):
@@ -55,12 +194,12 @@ class DropZone(tk.Canvas):
     def __init__(self, parent, command):
         self._scale = ui_scale(parent)
         super().__init__(
-            parent, height=round(104 * self._scale), background=BACKGROUND, borderwidth=0,
+            parent, height=round(104 * self._scale), background=_parent_background(parent), borderwidth=0,
             highlightthickness=0, takefocus=True, cursor="hand2",
         )
         self.command = command
         self.title = "拖入文件或文件夹到此处"
-        self.hint = "支持拖放文件或文件夹，也可点击选择"
+        self.hint = ""
         self.tone = "ready"
         self._hovered = False
         self._focused = False
@@ -101,7 +240,7 @@ class DropZone(tk.Canvas):
         active = self._hovered or self._focused
         fill = "#F1F6FF" if active else "#F9FBFF"
         edge = PRIMARY if active else "#C5D6FC"
-        points = _rounded_points(1, 1, width - 1, height - 1, 10)
+        points = _rounded_points(1, 1, width - 1, height - 1, 16)
         self.create_polygon(*points, fill=fill, outline="", smooth=True, splinesteps=24, tags="surface")
         self.create_line(
             *points, points[0], points[1], fill=edge,
@@ -120,13 +259,14 @@ class DropZone(tk.Canvas):
                          x + 29, y + 20, x, y + 20, fill=color, width=2 * scale, joinstyle="round", tags="surface")
         self.create_line(x + 1, y + 8, x + 28, y + 8, fill=color, width=2 * scale, tags="surface")
         self.create_text(
-            start + 68, middle - 11, anchor="w", text=self.title,
+            start + 68, middle - 11 if self.hint else middle, anchor="w", text=self.title,
             font=self._title_font, fill=color, width=available * scale, tags="surface",
         )
-        self.create_text(
-            start + 68, middle + 14, anchor="w", text=self.hint,
-            font=self._hint_font, fill="#8793A7", width=available * scale, tags="surface",
-        )
+        if self.hint:
+            self.create_text(
+                start + 68, middle + 14, anchor="w", text=self.hint,
+                font=self._hint_font, fill="#8793A7", width=available * scale, tags="surface",
+            )
         # Tk scales the font from its point size; only the coordinates need
         # scaling here. Canvas.scale intentionally leaves font sizes alone.
         self.scale("surface", 0, 0, scale, scale)

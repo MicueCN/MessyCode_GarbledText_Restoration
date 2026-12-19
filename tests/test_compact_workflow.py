@@ -338,8 +338,9 @@ class CompactWorkflowTests(unittest.TestCase):
         self.dialogs.showwarning.assert_not_called()
         self.app.return_main()
         self.wait_finished()
-        details = " ".join(str(self.app.bad_tree.item(row, "values"))
-                           for row in self.app.bad_tree.get_children())
+        details = " ".join(str(self.app.result_tree.item(row, "values"))
+                           for row in self.app.result_tree.get_children()
+                           if row.startswith("bad:"))
         self.assertIn(reason, details)
         self.assertEqual(self.source.read_bytes(), self.original_bytes)
 
